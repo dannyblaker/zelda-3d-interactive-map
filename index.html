@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title>3D Game Map</title>
+  <!-- Load THREE first -->
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <!-- Then 3d-force-graph (UMD build that uses window.THREE) -->
+  <script src="https://unpkg.com/3d-force-graph@1.73.3/dist/3d-force-graph.min.js"></script>
+</head>
+
+<body>
+    <div id="3d-graph"></div>
+    <select id="categories" onchange="findNearest()">
+        <option value="">Select a category</option>
+    </select>
+    <script>
+        let currentPosition = { x: 0, y: 0, z: 0 };
+        let nodes = [];
+        let links = [];
+        const highlightNodes = new Set();
+        const highlightLinks = new Set();
+        let hoverNode = null;
+
+        const linkCategories = ['Hinox']; // Add the categories you want to create links for here
+
+        const Graph = ForceGraph3D()(document.getElementById('3d-graph'))
+            // .backgroundColor('#383838')
+            .nodeLabel(node => `${node.title}<br><small>${node.id}</small>`)
+            .nodeThreeObject(node => {
+                const imgTexture = new THREE.TextureLoader().load(`map/icons/${node.image}`);
+                const material = new THREE.SpriteMaterial({ map: imgTexture });
+                const sprite = new THREE.Sprite(material);
+                sprite.scale.set(12, 12);
+                return sprite;
+            })
+            .nodeAutoColorBy(node => node.group)
+            .nodeColor(node => highlightNodes.has(node) ? node === hoverNode ? 'rgb(255,0,0,1)' : 'rgba(255,160,0,0.8)' : 'rgba(0,255,255,0.6)')
+            .linkWidth(link => highlightLinks.has(link) ? 4 : 1)
+            .linkDirectionalParticles(link => highlightLinks.has(link) ? 4 : 0)
+            .linkDirectionalParticleWidth(4)
+            .onNodeHover(node => {
+                // no state change
+                if ((!node && !highlightNodes.size) || (node && hoverNode === node)) return;
+
+                highlightNodes.clear();
+                highlightLinks.clear();
+                if (node) {
+                    highlightNodes.add(node);
+                    node.neighbors.forEach(neighbor => highlightNodes.add(neighbor));
+                    node.links.forEach(link => highlightLinks.add(link));
+                }
+
+                hoverNode = node || null;
+
+                updateHighlight();
+            })
+            .onLinkHover(link => {
+                highlightNodes.clear();
+                highlightLinks.clear();
+
+                if (link) {
+                    highlightLinks.add(link);
+                    highlightNodes.add(link.source);
+                    highlightNodes.add(link.target);
+                }
+
+                updateHighlight();
+            })
+            .onNodeClick(node => {
+                const distance = 40;
+                const distRatio = 1 + distance / Math.hypot(node.x, node.y, node.z);
+
+                const newPos = node.x || node.y || node.z
+                    ? { x: node.x * distRatio, y: node.y * distRatio, z: node.z * distRatio }
+                    : { x: 0, y: 0, z: distance }; // special case if node is in (0,0,0)
+
+                Graph.cameraPosition(
+                    newPos, // new position
+                    node, // lookAt ({ x, y, z })
+                    3000  // ms transition duration
+                );
+
+                currentPosition = node;
+            });
+
+        const fetches = ['depths', 'sky', 'surface'].map((type, i) => {
+            // for each type, get locations
+            return fetch(`map/${type}/locations.json`)
+                .then(res => res.json())
+                .then(data => {
+                    const newNodes = data.flatMap(item => item.layers.flatMap(layer => layer.markers.map(marker => {
+                        let iconUrl = "";
+                        if (layer.icon && layer.icon.url) {
+                            iconUrl = layer.icon.url;
+                        }
+
+                        return {
+                            id: marker.id,
+                            title: marker.name,
+                            group: item.name.toUpperCase(),
+                            image: iconUrl,
+                            x: marker.coords[0],
+                            y: marker.coords[1],
+                            z: marker.elv,
+                            neighbors: [],
+                            links: []
+                        };
+                    })));
+                    nodes = nodes.concat(newNodes);
+                });
+        });
+
+        Promise.all(fetches).then(() => {
+            // Create links between nodes of the same category
+            for (let i = 0; i < nodes.length; i++) {
+                const source = nodes[i];
+                for (let j = i + 1; j < nodes.length; j++) {
+                    const target = nodes[j];
+                    if (source.group === target.group && linkCategories.includes(source.group)) {
+                        const link = { source, target };
+                        links.push(link);
+                        source.neighbors.push(target);
+                        target.neighbors.push(source);
+                        source.links.push(link);
+                        target.links.push(link);
+                    }
+                }
+            }
+
+            console.log("Links generated:", links); // Add this console.log statement
+
+            Graph.graphData({
+                nodes: nodes,
+                links: links
+            });
+
+            const categories = [...new Set(nodes.map(node => node.group))];
+            const selectElement = document.getElementById('categories');
+            categories.forEach(category => {
+                const option = document.createElement('option');
+                option.value = category;
+                option.text = category;
+                selectElement.add(option);
+            });
+
+
+        });
+
+        function updateHighlight() {
+            // trigger update of highlighted objects in scene
+            Graph
+                .nodeColor(node => highlightNodes.has(node) ? node === hoverNode ? 'rgb(255,0,0,1)' : 'rgba(255,160,0,0.8)' : 'rgba(0,255,255,0.6)')
+                .linkWidth(link => highlightLinks.has(link) ? 4 : 1)
+                .linkDirectionalParticles(link => highlightLinks.has(link) ? 4 : 0);
+        }
+
+        function findNearest() {
+            const category = document.getElementById('categories').value;
+            const categoryNodes = nodes.filter(node => node.group === category);
+            let nearestNode = categoryNodes[0];
+            let minDistance = Infinity;
+            categoryNodes.forEach(node => {
+                const distance = Math.hypot(node.x - currentPosition.x, node.y - currentPosition.y, node.z - currentPosition.z);
+                if (distance < minDistance) {
+                    minDistance = distance;
+                    nearestNode = node;
+                }
+            });
+
+            const distance = 40;
+            const distRatio = 1 + distance / Math.hypot(nearestNode.x, nearestNode.y, nearestNode.z);
+            Graph.cameraPosition(
+                { x: nearestNode.x * distRatio, y: nearestNode.y * distRatio, z: nearestNode.z * distRatio }, // new position
+                nearestNode, // lookAt ({ x, y, z })
+                3000  // ms transition duration
+            );
+        }
+
+    </script>
+</body>
+
+</html>
